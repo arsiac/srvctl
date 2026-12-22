@@ -1,0 +1,132 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+env:
+  BINARY_NAME: srvctl
+
+jobs:
+  build:
+    name: Build ${{ matrix.artifact_os }}-${{ matrix.artifact_arch }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact_os: linux
+            artifact_arch: amd64
+            ext: ""
+          # Linux arm64：zigbuild 交叉构建，glibc 下限同样固定到 2.28
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            artifact_os: linux
+            artifact_arch: arm64
+            ext: ""
+          # Apple Silicon 与 Intel 双架构
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact_os: darwin
+            artifact_arch: arm64
+            ext: ""
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            artifact_os: darwin
+            artifact_arch: amd64
+            ext: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact_os: windows
+            artifact_arch: amd64
+            ext: ".exe"
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # 用 cargo-zigbuild 链接旧版 glibc 桩，将 Linux 二进制固定到 glibc 2.28。
+      # 兼容 RHEL 8 / Debian 10 / Ubuntu 20.04，避免运行时系统 glibc 版本不足。
+      - name: Install cargo-zigbuild (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
+          uv tool install cargo-zigbuild
+          ZIGBIN="$(find ~/.local/share/uv/tools -path '*site-packages/ziglang/zig' | head -1)"
+          ln -sf "$ZIGBIN" "$HOME/.local/bin/zig"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build (Linux, glibc 2.28)
+        if: runner.os == 'Linux'
+        run: cargo zigbuild --release --target ${{ matrix.target }}.2.28
+
+      - name: Build (macOS/Windows)
+        if: runner.os != 'Linux'
+        run: cargo build --release --target ${{ matrix.target }}
+
+      # glibc 下限校验仅对 x86_64 Linux 执行（aarch64 的 objdump 工具链
+      # 不在 runner 默认安装范围内；zigbuild 对两个架构固定同一下限）
+      - name: Verify glibc floor (Linux x86_64)
+        if: runner.os == 'Linux' && matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          set -e
+          BINARY="target/${{ matrix.target }}/release/${{ env.BINARY_NAME }}"
+          MAX_GLIBC=$(objdump -T "$BINARY" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
+          echo "max required glibc: $MAX_GLIBC"
+          if [ "$(printf '%s\nGLIBC_2.28\n' "$MAX_GLIBC" | sort -Vu | tail -1)" != "GLIBC_2.28" ]; then
+            echo "::error::glibc requirement ($MAX_GLIBC) exceeds pinned floor 2.28"
+            exit 1
+          fi
+
+      - name: Package artifact
+        shell: bash
+        run: |
+          set -e
+          VERSION="${GITHUB_REF_NAME}"
+          BINARY="${{ env.BINARY_NAME }}${{ matrix.ext }}"
+          if [ "${{ runner.os }}" != "Windows" ]; then
+            # strip 失败不阻塞发布：宿主机 binutils 可能不识别目标架构的
+            # ELF（如 aarch64），此时只保留警告
+            strip "target/${{ matrix.target }}/release/$BINARY" \
+              || echo "::warning::strip failed for $BINARY (binary still packaged)"
+          fi
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/$BINARY" dist/
+          cd dist
+          ARCHIVE="../${{ env.BINARY_NAME }}-${VERSION}-${{ matrix.artifact_os }}-${{ matrix.artifact_arch }}.zip"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            7z a "$ARCHIVE" "$BINARY"
+          else
+            zip -r "$ARCHIVE" "$BINARY"
+          fi
+
+      - name: Generate SHA-256 checksum
+        shell: bash
+        run: |
+          set -e
+          VERSION="${GITHUB_REF_NAME}"
+          ARCHIVE="${{ env.BINARY_NAME }}-${VERSION}-${{ matrix.artifact_os }}-${{ matrix.artifact_arch }}.zip"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"
+          else
+            shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
+          fi
+          cat "$ARCHIVE.sha256"
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            ${{ env.BINARY_NAME }}-*.zip
+            ${{ env.BINARY_NAME }}-*.sha256
+          name: Release ${{ github.ref_name }}
+          generate_release_notes: true
