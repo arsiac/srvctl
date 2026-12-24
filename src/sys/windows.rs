@@ -30,7 +30,7 @@ use std::time::Duration;
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileInformationByHandle, LockFileEx, UnlockFileEx, BY_HANDLE_FILE_INFORMATION,
-    LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+    LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::Console::{GenerateConsoleCtrlEvent, CTRL_BREAK_EVENT};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -332,7 +332,13 @@ impl Drop for SignalWatcher {
 /// 读取单个进程信息；进程不存在或不可读时返回 `None`。
 pub fn proc_info(pid: i32) -> Option<ProcInfo> {
     unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32);
+        // SYNCHRONIZE 是 WaitForSingleObject 的必需权限：缺少它时等待会
+        // 返回 WAIT_FAILED，导致存活进程被误判为 Dead（状态显示 stopped）。
+        let handle = OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+            0,
+            pid as u32,
+        );
         if handle.is_null() {
             return None;
         }
