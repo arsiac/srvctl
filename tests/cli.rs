@@ -64,6 +64,11 @@ impl Ctx {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_path_buf();
+        // macOS 上 /var 是指向 /private/var 的符号链接：子进程的 getcwd()
+        // 返回内核解析后的物理路径，与程序按当前目录拼接出的绝对路径
+        // 比较时需保持一致。Windows 不 canonicalize：会引入 \\?\ 前缀。
+        #[cfg(target_os = "macos")]
+        let root = std::fs::canonicalize(&root).unwrap();
         let home = root.join("home");
         fs::create_dir_all(&home).unwrap();
         // 路径只由 dirs 解析（依据 HOME），不注入 XDG_* 变量
