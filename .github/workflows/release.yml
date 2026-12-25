@@ -44,6 +44,11 @@ jobs:
             artifact_os: windows
             artifact_arch: amd64
             ext: ".exe"
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            artifact_os: windows
+            artifact_arch: arm64
+            ext: ".exe"
 
     runs-on: ${{ matrix.os }}
     steps:
