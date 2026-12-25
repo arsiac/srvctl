@@ -923,6 +923,18 @@ fn orphan_stale_corrupt_state_handling() {
 fn foreground_signal_exit_and_remote_stop() {
     let ctx = Ctx::new();
     ctx.add_sleep("svc", 30);
+    // Windows 上 `cmd /c ping` 运行子进程时会忽略 CTRL_BREAK_EVENT，优雅停止
+    // 需等满默认 stop_timeout（10s）才升级为强制终止，与下方 10s 等待兜底
+    // 相撞；这里缩短停止超时，使信号转发与远程停止都能及时完成。
+    #[cfg(windows)]
+    {
+        let raw = fs::read_to_string(ctx.config_path()).unwrap();
+        fs::write(
+            ctx.config_path(),
+            raw.replacen("[settings]\n", "[settings]\nstop_timeout = \"1s\"\n", 1),
+        )
+        .unwrap();
+    }
 
     let spawn_run = |ctx: &Ctx| -> std::process::Child {
         // Windows 上 `run` 需以进程组组长启动，interrupt() 才能命中它

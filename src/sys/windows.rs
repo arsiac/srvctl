@@ -27,12 +27,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, SetHandleInformation, FILETIME, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+    WAIT_TIMEOUT,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileInformationByHandle, LockFileEx, UnlockFileEx, BY_HANDLE_FILE_INFORMATION,
     LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, SYNCHRONIZE,
 };
-use windows_sys::Win32::System::Console::{GenerateConsoleCtrlEvent, CTRL_BREAK_EVENT};
+use windows_sys::Win32::System::Console::{
+    GenerateConsoleCtrlEvent, GetStdHandle, CTRL_BREAK_EVENT, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+    STD_OUTPUT_HANDLE,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -185,10 +191,33 @@ pub fn configure_process(cmd: &mut Command, mode: super::SpawnMode) {
     use std::os::windows::process::CommandExt;
     match mode {
         super::SpawnMode::Background => {
+            // 清除标准句柄的可继承标志后再启动后台服务（见函数说明）
+            clear_std_handles_inherit();
             cmd.creation_flags(DETACHED_PROCESS);
         }
         super::SpawnMode::Foreground => {
             cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        }
+    }
+}
+
+/// 清除当前进程标准输入/输出/错误句柄的 `HANDLE_FLAG_INHERIT` 标志。
+///
+/// Windows 上 `CreateProcessW` 在 `bInheritHandles=TRUE` 时，会把调用进程中
+/// 所有标记为可继承的句柄复制给子进程。若调用方（如测试框架、CI 脚本）通过
+/// 管道捕获 `srvctl start` 的输出，这些管道句柄在 `srvctl` 进程中仍是可继承
+/// 的；后台服务继承它们后，管道读取端直到服务退出才会收到 EOF，导致
+/// `srvctl start` 一直阻塞到服务自然结束。
+///
+/// 后台服务的 stdout/stderr 已显式重定向到日志文件，不需要继承父进程的标准
+/// 句柄，因此在 spawn 前清除其可继承标志即可断开这条句柄链。
+fn clear_std_handles_inherit() {
+    unsafe {
+        for kind in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            let handle = GetStdHandle(kind);
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                let _ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
         }
     }
 }
